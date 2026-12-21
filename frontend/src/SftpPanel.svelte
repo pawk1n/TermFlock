@@ -1,0 +1,301 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import {
+    ArrowUp, ChevronLeft, ChevronRight, Download, Ellipsis, Eye, EyeOff, File, Folder,
+    FolderOpen, FolderPlus, House, Link, Maximize2, Minimize2, Pencil, RefreshCw, Trash2, Upload, X
+  } from '@lucide/svelte';
+  import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
+  import { control, type FileEvent, type RemoteEntry } from './stream';
+
+  export let stream: WebSocket;
+  export let visible: boolean;
+  export let transferring: boolean;
+  export let onHide: () => void;
+
+  type Edit = 'mkdir' | 'rename' | 'remove';
+  type Action = Edit | 'list' | 'download' | 'upload';
+  const labels = {
+    mkdir: 'Новая папка', rename: 'Переименовать', remove: 'Удалить', list: 'Чтение каталога',
+    download: 'Скачивание', upload: 'Загрузка на сервер'
+  };
+  const pageSize = 200;
+  const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+  let path = '', address = '', editingPath = false;
+  let entries: RemoteEntry[] = [];
+  let selected: RemoteEntry | undefined;
+  let hiddenFiles = false, expanded = false;
+  let page = 0, sequence = 0;
+  let busy: Action | '' = '';
+  let error = '', note = '', cancelling = false;
+  let progress: Extract<FileEvent, {type: 'sftpProgress'}> | undefined;
+  let menu: ContextMenu, dialog: HTMLDialogElement, list: HTMLDivElement;
+  let nameInput: HTMLInputElement, pathInput: HTMLInputElement;
+  let edit: Edit = 'mkdir', name = '', original = '';
+
+  $: filtered = hiddenFiles ? entries : entries.filter(e => !e.name.startsWith('.'));
+  $: shown = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  $: parts = path.split('/').filter(Boolean);
+  $: transferring = busy === 'upload' || busy === 'download';
+  $: if (!visible) menu?.close();
+
+  onMount(() => request('list'));
+
+  function bytes(value: number) {
+    const unit = Math.max(0, Math.min(4, Math.floor(Math.log2(value || 1) / 10)));
+    return (value / 1024**unit).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) +
+      ' ' + ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][unit];
+  }
+
+  function request(action: Action, dir = path, name = '', newName = '') {
+    if (busy) return;
+    editingPath = false;
+    error = note = '';
+    cancelling = false;
+    progress = undefined;
+    busy = action;
+    control(stream, { type: 'sftp', request: { id: ++sequence, action, dir, name, newName } });
+  }
+
+  function cancel() {
+    cancelling = true;
+    control(stream, { type: 'sftp', request: { id: sequence, action: 'cancel' } });
+  }
+
+  export function receive(event: FileEvent) {
+    if (!busy || event.id !== sequence) return;
+    if (event.type === 'sftpProgress') {
+      progress = event;
+      return;
+    }
+    const action = busy;
+    busy = '';
+    if (event.cancelled) {
+      note = 'Передача отменена';
+    } else if (event.error) {
+      error = event.error;
+    } else if (event.listing) {
+      if (path !== event.listing.path) resetPage();
+      path = event.listing.path;
+      entries = event.listing.entries;
+      if (event.listing.skipped) note = `Пропущено объектов с неподдерживаемыми именами: ${event.listing.skipped}`;
+      selected = entries.find(e => e.name === selected?.name);
+      const count = hiddenFiles ? entries.length : entries.filter(e => !e.name.startsWith('.')).length;
+      if (page * pageSize >= count) resetPage();
+    } else if (action === 'download') {
+      note = 'Файл скачан';
+    } else {
+      request('list');
+      if (action === 'upload') note = 'Файл загружен на сервер';
+    }
+  }
+
+  function resetPage(next = 0) {
+    selected = undefined;
+    page = next;
+    list.scrollTop = 0;
+  }
+
+  function open(entry: RemoteEntry) {
+    if (entry.kind === 'file') request('download', path, entry.name);
+    if (entry.kind === 'dir' || entry.kind === 'link') request('list', child(entry.name));
+  }
+
+  function child(name: string) {
+    return (path === '/' ? '' : path) + '/' + name;
+  }
+
+  async function enterPath() {
+    address = path;
+    editingPath = true;
+    await tick();
+    pathInput?.select();
+  }
+
+  async function prompt(action: Edit, entry?: RemoteEntry) {
+    edit = action;
+    original = name = entry?.name ?? '';
+    await tick();
+    dialog.showModal();
+    if (action !== 'remove') nameInput.select();
+  }
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    dialog.close();
+    request(edit, path, edit === 'mkdir' ? name : original, name);
+  }
+
+  function context(e: MouseEvent, entry: RemoteEntry) {
+    e.preventDefault();
+    if (busy) return;
+    selected = entry;
+    const items: MenuItem[] = [];
+    if (entry.kind === 'file') items.push({ label: 'Скачать…', icon: Download, action: () => open(entry) });
+    if (entry.kind === 'dir' || entry.kind === 'link') {
+      items.push({ label: 'Открыть как папку', icon: FolderOpen, action: () => open(entry) });
+    }
+    items.push(
+      { label: labels.rename, icon: Pencil, action: () => prompt('rename', entry) },
+      { divider: true },
+      { label: labels.remove, icon: Trash2, danger: true, action: () => prompt('remove', entry) }
+    );
+    menu.open(e, items);
+  }
+</script>
+
+<section class="sftp" class:expanded hidden={!visible} aria-label="Файлы SFTP">
+  <div class="bar">
+    <strong><FolderOpen size={16}/>Файлы SFTP</strong>
+    <button class="icon" disabled={!!busy} title="Домашняя папка" aria-label="Домашняя папка" onclick={() => request('list','')}><House size={15}/></button>
+    <button class="icon" disabled={!!busy || !parts.length} title="На уровень выше" aria-label="На уровень выше"
+      onclick={() => request('list','/' + parts.slice(0,-1).join('/'))}><ArrowUp size={16}/></button>
+    <button class="icon" disabled={!!busy} title="Обновить" aria-label="Обновить" onclick={() => request('list')}><RefreshCw size={15}/></button>
+    {#if editingPath}
+      <form class="path" onsubmit={e => { e.preventDefault(); request('list', address); }}>
+        <input bind:this={pathInput} bind:value={address} aria-label="Путь на сервере" spellcheck="false" autocomplete="off"
+          onblur={() => editingPath = false} onkeydown={e => { if (e.key === 'Escape') editingPath = false; }}/>
+      </form>
+    {:else}
+      <div class="path">
+        <div class="crumbs">
+          <button disabled={!!busy} onclick={() => request('list','/')}>/</button>
+          {#each parts as part, i}
+            <ChevronRight size={12}/>
+            <button disabled={!!busy} title={part} onclick={() => request('list','/' + parts.slice(0,i+1).join('/'))}>
+              <bdi class="truncate">{part}</bdi>
+            </button>
+          {/each}
+        </div>
+        <button class="icon" title="Ввести путь" aria-label="Ввести путь" disabled={!!busy} onclick={enterPath}><Pencil size={13}/></button>
+      </div>
+    {/if}
+    <button class="icon" title="Скрытые файлы" aria-label="Скрытые файлы" aria-pressed={hiddenFiles}
+      onclick={() => { hiddenFiles = !hiddenFiles; resetPage(); }}>
+      {#if hiddenFiles}<Eye size={16}/>{:else}<EyeOff size={16}/>{/if}
+    </button>
+    <button class="icon" title="Новая папка" aria-label="Новая папка" disabled={!!busy || !path} onclick={() => prompt('mkdir')}><FolderPlus size={16}/></button>
+    <button class="transfer" title="Загрузить на сервер" aria-label="Загрузить на сервер" disabled={!!busy || !path}
+      onclick={() => request('upload')}><Upload size={15}/><span>Загрузить</span></button>
+    <button class="transfer" title="Скачать выбранный файл" aria-label="Скачать" disabled={!!busy || selected?.kind !== 'file'}
+      onclick={() => selected && open(selected)}><Download size={15}/><span>Скачать</span></button>
+    <button class="icon" title="Изменить высоту" aria-label="Изменить высоту" aria-pressed={expanded} onclick={() => expanded = !expanded}>
+      {#if expanded}<Minimize2 size={15}/>{:else}<Maximize2 size={15}/>{/if}
+    </button>
+    <button class="icon" title="Свернуть SFTP" aria-label="Свернуть SFTP" onclick={onHide}><X size={17}/></button>
+  </div>
+  {#if busy || error || note}
+    <div class="info" class:failed={!!error} role="status">
+      {#if busy}
+        <span class="truncate">{labels[busy]}… {progress?.name ?? ''}</span>
+        {#if transferring}
+          {#if progress}
+            <progress value={progress.done} max={progress.total || 1} aria-label="Ход передачи"></progress>
+            <span>{bytes(progress.done)} / {bytes(progress.total)}</span>
+          {/if}
+          <button disabled={cancelling} onclick={cancel}>{cancelling ? 'Отмена…' : 'Отменить'}</button>
+        {/if}
+      {:else}
+        <span>{error || note}</span>
+        <button class="icon" aria-label="Скрыть сообщение" onclick={() => error = note = ''}><X size={14}/></button>
+      {/if}
+    </div>
+  {/if}
+  <div class="listing" bind:this={list} aria-busy={!!busy}>
+    <div class="grid columns">
+      <span>Имя</span><span>Размер</span><span>Изменён</span><span class="mode">Права</span><span class="owner">UID:GID</span>
+    </div>
+    {#each shown as entry}
+      <div class="grid item" class:chosen={entry === selected} role="group" oncontextmenu={e => context(e, entry)}>
+        <button class="entry" title={entry.name} disabled={!!busy}
+          onclick={e => { selected = entry; if (e.detail === 0) open(entry); }}
+          ondblclick={() => open(entry)}>
+          {#if entry.kind === 'dir'}<Folder size={15} color="#dfad60" fill="#dfad60"/>
+          {:else if entry.kind === 'link'}<Link size={14} color="#a899f9"/>
+          {:else}<File size={14} color="#90acc1"/>{/if}
+          <bdi class="truncate">{entry.name}</bdi>
+        </button>
+        <span>{entry.kind === 'file' ? bytes(entry.size) : '—'}</span>
+        <span>{entry.mtime ? date.format(entry.mtime * 1000) : '—'}</span>
+        <code class="mode">{entry.mode}</code>
+        <span class="owner truncate">{entry.owner}</span>
+        <button class="icon more" aria-label={'Действия: ' + entry.name} disabled={!!busy} onclick={e => context(e, entry)}><Ellipsis size={16}/></button>
+      </div>
+    {:else}
+      {#if path && !busy}
+        <div class="empty">{entries.length ? 'В папке только скрытые файлы' : 'Папка пуста'}</div>
+      {/if}
+    {/each}
+  </div>
+  {#if filtered.length > pageSize}
+    <div class="pages">
+      <button class="icon" aria-label="Назад" disabled={!page} onclick={() => resetPage(page - 1)}><ChevronLeft size={14}/></button>
+      {page * pageSize + 1}–{page * pageSize + shown.length} из {filtered.length}
+      <button class="icon" aria-label="Далее" disabled={(page + 1) * pageSize >= filtered.length} onclick={() => resetPage(page + 1)}><ChevronRight size={14}/></button>
+    </div>
+  {/if}
+</section>
+
+<ContextMenu bind:this={menu}/>
+<dialog bind:this={dialog} aria-label={labels[edit]}>
+  <form onsubmit={submit}>
+    <h2>{labels[edit]}{edit === 'remove' ? '?' : ''}</h2>
+    <code><bdi>{original ? child(original) : path}</bdi></code>
+    {#if edit === 'remove'}
+      <p>Удалить с сервера без корзины? Папку можно удалить только пустой.</p>
+    {:else}
+      <label>Имя<input required bind:this={nameInput} bind:value={name} spellcheck="false" autocomplete="off"/></label>
+    {/if}
+    <div class="actions">
+      <button type="button" onclick={() => dialog.close()}>Отмена</button>
+      <button class={edit === 'remove' ? 'danger' : 'primary'}
+        disabled={edit !== 'remove' && (!name || name === original || /[\\/]/.test(name) || name === '.' || name === '..')}>
+        {edit === 'mkdir' ? 'Создать' : labels[edit]}
+      </button>
+    </div>
+  </form>
+</dialog>
+
+<style>
+  .sftp {
+    flex: 0 1 38%; min-height: min(165px, 46%); display: flex; flex-direction: column; container-type: inline-size;
+    border-top: 1px solid #37444e; background: #10161c; font-size: 13px; color: var(--muted);
+  }
+  .sftp.expanded { flex-basis: 70%; }
+  .bar, .info, .path, .crumbs, .pages, strong { display: flex; align-items: center; min-width: 0; }
+  .bar { flex: none; height: 42px; padding: 0 10px 0 16px; gap: 3px; border-bottom: 1px solid var(--border); }
+  strong { flex: none; font-weight: 600; color: var(--fg); gap: 8px; margin-right: 6px; padding-right: 12px; border-right: 1px solid var(--border); }
+  strong :global(svg), .transfer :global(svg), .bar button[aria-pressed=true] { color: var(--accent); }
+  .sftp button { border: none; background: transparent; font-size: 13px; height: 28px; }
+  .sftp button:enabled:hover { background: #20323d; color: white; }
+  .path { flex: 1; margin-inline: 6px; }
+  .path input { height: 27px; font: 13px Consolas, monospace; }
+  .crumbs { overflow: hidden; justify-content: end; }
+  .crumbs button { flex: none; max-width: 160px; padding: 0 5px; color: #aec2d3; }
+  .crumbs button:last-child { color: var(--fg); font-weight: 600; max-width: 100%; }
+  .crumbs button:focus-visible { outline-offset: -2px; }
+  .transfer { padding: 0 7px; }
+  .info, .pages { flex: none; gap: 10px; padding: 3px 14px; min-height: 32px; color: var(--accent); background: #122626; }
+  .info span:first-child { flex: 1; overflow-wrap: anywhere; max-height: 56px; overflow-y: auto; }
+  .info.failed { background: #301c24; color: #ffbaba; }
+  .pages { justify-content: center; background: var(--bg-panel); color: var(--muted); padding: 0; }
+  progress { width: 20%; height: 8px; accent-color: var(--accent); }
+  .listing { overflow: auto; flex: 1; scrollbar-width: thin; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 13% 18% 15% 12% 26px; align-items: center; padding: 0 10px 0 16px; min-height: 33px; }
+  .columns { background: #161e25; position: sticky; top: 0; z-index: 1; font-size: 12px; min-height: 29px; border-bottom: 1px solid var(--border); }
+  .item { color: #b2c3d0; font-size: 12px; }
+  .item:hover, .item:focus-within { background: #19252d; }
+  .item.chosen { background: #173735; box-shadow: inset 2px 0 var(--accent); }
+  .sftp .entry { min-width: 0; justify-content: start; padding: 0 10px 0 0; text-align: left; height: 33px; outline-offset: -2px; }
+  .sftp .entry:hover { background: transparent; }
+  .item code { color: inherit; font-size: 12px; }
+  dialog label { margin-top: 16px; }
+  @container (max-width: 780px) {
+    .transfer span, .owner { display: none; }
+    .grid { grid-template-columns: minmax(0,1fr) 90px 124px 94px 26px; }
+  }
+  @container (max-width: 625px) {
+    .bar { padding-inline: 6px; gap: 0; }
+    strong, .mode { display: none; }
+    .grid { grid-template-columns: minmax(0,1fr) 80px 114px 26px; }
+  }
+</style>

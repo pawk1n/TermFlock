@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 44 44">
+  <defs>
+    <linearGradient id="tile" x2=".55" y2="1">
+      <stop stop-color="#20393f"/>
+      <stop offset=".54" stop-color="#122229"/>
+      <stop offset="1" stop-color="#0b141b"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".3" y2="1">
+      <stop stop-color="#50797d"/>
+      <stop offset="1" stop-color="#22353c"/>
+    </linearGradient>
+    <linearGradient id="wing" x2=".9" y2=".6">
+      <stop stop-color="#80fbe2"/>
+      <stop offset="1" stop-color="#4cddc0"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="42" height="42" rx="10" fill="url(#tile)" stroke="url(#edge)" stroke-width=".8"/>
+  <g transform="translate(5.5 8.5)">
+    <path fill="url(#wing)" d="M0 3l13 5 5-6 7 1-10 12-8-4Z"/>
+    <path fill="#32bfa9" d="M2 15l10 4 10-10h7L14 25l-7-3Z"/>
+    <path fill="#64f2d6" d="M20 22h13v3H18Z"/>
+  </g>
+</svg>
