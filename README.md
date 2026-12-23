@@ -1,4 +1,8 @@
-# TermFlock — Closed Alpha
+# TermFlock — SSH-терминал для Windows
+
+В `main` находится версия 0.3.7. Разделение экрана и цветовые метки окружений доступны в [ветке разработки 0.4.0](https://github.com/pawk1n/TermFlock/tree/feature/split-view). Это предварительная версия, не релиз.
+
+При распространении сборок приложите [лицензии и уведомления сторонних компонентов](THIRD-PARTY-NOTICES.txt). Они относятся к соответствующим зависимостям, а не к собственному коду TermFlock.
 
 [Версия](VERSION) · [История изменений](CHANGELOG.md) · [План развития](docs/roadmap.md) · [Архитектура](docs/architecture.md) · [Проверка выпуска](docs/release.md)
 
