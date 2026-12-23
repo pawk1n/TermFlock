@@ -1,6 +1,8 @@
 <script lang="ts">
   import { ArrowRight, Server, Zap } from '@lucide/svelte';
   import { endpoint, library, matches, quickProfile, type Profile } from './library';
+  import { profileEnvironment } from './environment';
+  import EnvironmentBadge from './EnvironmentBadge.svelte';
 
   export let connect: (p: Profile) => void;
   let dialog: HTMLDialogElement;
@@ -29,7 +31,9 @@
     </div>
     {#if !exactAddress}
       {#each results as p}
-        <button type="button" class="quick-result" onclick={() => choose(p)}><Server size={16}/><span class="truncate">{p.name}</span><small class="truncate">{endpoint(p)}</small><ArrowRight size={15}/></button>
+        {@const label = profileEnvironment(p, $library.folders)}
+        <button type="button" class="quick-result" onclick={() => choose(p)}><Server size={16}/><span class="truncate">{p.name}</span>
+          {#if label}<EnvironmentBadge {label} />{/if}<small class="truncate">{endpoint(p)}</small><ArrowRight size={15}/></button>
       {/each}
     {/if}
     {#if direct}

@@ -3,27 +3,41 @@
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
-  import { ArrowRight, BookmarkPlus, CircleStop, FolderOpen, LogOut, ShieldCheck, Terminal as TerminalIcon, Unplug } from '@lucide/svelte';
+  import { ArrowRight, BookmarkPlus, ChevronDown, CircleStop, FolderOpen, LogOut, Maximize2, Minimize2,
+    ShieldCheck, Terminal as TerminalIcon, Unplug, X } from '@lucide/svelte';
   import { control, decode, input, openStream, type Prompt } from './stream';
   import { blank, endpoint, freshDraft, library, loginTarget, normalize, refresh, type Draft, type Profile } from './library';
   import { elapsed, history } from './history';
   import ConnectionFields from './ConnectionFields.svelte';
-  import type { TabState } from './tabs';
+  import type { PaneState } from './workspace';
   import AuthPrompt from './AuthPrompt.svelte';
   import SftpPanel from './SftpPanel.svelte';
+  import EnvironmentBadge from './EnvironmentBadge.svelte';
+  import type { EnvironmentLabel } from './environment';
 
-  export let active: boolean;
+  export let visible: boolean;
+  export let focused: boolean;
+  export let grouped: boolean;
+  export let maximized: boolean;
+  // Метка окружения из текущей библиотеки (App): меняет только бейдж и полосу
+  // заголовка, не состояние панели и не подключение.
+  export let label: EnvironmentLabel | undefined;
+  export let onMaximize: () => void;
+  export let onMenu: (e: MouseEvent) => void;
+  export let draggable: boolean;
+  export let onDrag: (e: DragEvent) => void;
+  export let onDragEnd: () => void;
   export let initial: Profile | undefined;
   export let save: (profile: Profile, onSave: (p: Profile) => void, draft?: Draft) => void;
   export let onClose: () => void;
   export let onInterrupt: () => void;
-  export let update: (state: TabState) => void;
+  export let update: (state: PaneState) => void;
 
   let mountEl: HTMLDivElement;
   let term: Terminal | undefined;
   let fit: FitAddon | undefined;
   let formEl: HTMLFormElement;
-  // A tab owns its connection parameters even if the saved profile is edited.
+  // A pane owns its connection parameters even if the saved profile is edited.
   let profile = initial ? { ...initial } : blank();
   let draft = freshDraft();
   let override = false;
@@ -47,15 +61,33 @@
   $: empty = editing && !initial && !profile.host && !profile.user && !profile.keyPath &&
     profile.port === 22 && profile.auth === 'password' && !profile.mfa && !message && !draft.value && !draft.scope;
   $: update({ title, status, pending: !!question, error: !!message && !lost, lost, transferring, empty, profileId: linked, address });
-  $: if (active) focusPane(editing, status, question);
+  let wasSelected = false;
+  $: syncFocus(visible && focused, editing, status, question);
 
-  async function focusPane(form: boolean, state: string, prompt: Prompt | null) {
+  function syncFocus(selected: boolean, form: boolean, state: string, prompt: Prompt | null) {
+    if (selected) void focusPane(form, state, prompt, !wasSelected);
+    wasSelected = selected;
+  }
+
+  // Re-selecting the current pane doesn't change its props, but the tab
+  // button may have taken keyboard focus from the terminal.
+  export function focus() {
+    return focusPane(editing, status, question, true);
+  }
+
+  async function focusPane(form: boolean, state: string, prompt: Prompt | null, selected: boolean) {
     await tick();
-    if (!active || document.querySelector('dialog[open]')) return;
+    if (!visible || !focused || !mountEl?.isConnected || document.querySelector('dialog[open], [role="menu"]')) return;
+    const target = document.activeElement;
+    // Изменение состояния SSH не должно уводить курсор из поиска или с разделителя.
+    if (!selected && target?.matches('aside input, [role="separator"]')) return;
+    if (form && formEl?.contains(target)) return;
+    if (target?.closest('.sftp, .prompt') && mountEl.closest('.pane')?.contains(target)) return;
     if (form) formEl?.querySelector<HTMLInputElement>(profile.host && !profile.user ? '[name=user]' : '[name=host]')?.focus();
     else if (prompt) mountEl.parentElement?.querySelector<HTMLElement>('.prompt input, .prompt button')?.focus();
+    else if (state === 'connecting') mountEl.focus({ preventScroll: true });
     else if (state === 'active' || finished) {
-      fit?.fit();
+      if (mountEl.clientWidth && mountEl.clientHeight) fit?.fit();
       term?.focus();
     }
   }
@@ -67,7 +99,7 @@
   function toggleFiles() {
     filesOpened = true;
     filesVisible = !filesVisible;
-    if (!filesVisible) term?.focus();
+    if (!filesVisible && visible && focused) term?.focus();
   }
 
   export function canReconnect() {
@@ -144,9 +176,11 @@
     term.loadAddon(fit);
     term.open(mountEl);
     term.onResize(resize);
-    if (active && mountEl.clientWidth) fit.fit();
+    if (visible && mountEl.clientWidth && mountEl.clientHeight) fit.fit();
     resize();
     if (previous) term.write(previous);
+    // onData включает и ответы терминала (например, DSR). Отсекаем
+    // пользовательские события до xterm, а не ответы фонового сеанса.
     term.onData(data => {
       if (status !== 'active' || !stream) return;
       writeInput(encoder.encode(data));
@@ -157,16 +191,24 @@
   onMount(() => {
     let frame = 0;
     const observer = new ResizeObserver(() => {
-      if (!active || !fit || frame) return;
+      if (!visible || !fit || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (active && mountEl.clientWidth) fit?.fit();
+        if (visible && mountEl.clientWidth && mountEl.clientHeight) fit?.fit();
       });
     });
     observer.observe(mountEl);
+    const inputEvents = ['keydown', 'keypress', 'input', 'paste', 'compositionstart', 'compositionend', 'wheel', 'mousemove'];
+    function guardInput(e: Event) {
+      if (visible && focused) return;
+      if (e.type === 'wheel' && term?.buffer.active.type === 'normal' && term.modes.mouseTrackingMode === 'none') return;
+      e.stopPropagation();
+      if (e.type !== 'wheel') e.preventDefault();
+    }
+    for (const type of inputEvents) mountEl.addEventListener(type, guardInput, true);
     // xterm disables stdin after disconnect, not local navigation or selection.
     function endedKey(e: KeyboardEvent) {
-      if (!active || !finished || e.altKey || e.isComposing) return;
+      if (!visible || !focused || !finished || e.altKey || e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC' && term?.hasSelection()) {
         e.preventDefault();
         e.stopPropagation();
@@ -185,6 +227,7 @@
     if (initial?.user && initial.host) start();
     return () => {
       attempt++;
+      for (const type of inputEvents) mountEl?.removeEventListener(type, guardInput, true);
       mountEl?.removeEventListener('keydown', endedKey, true);
       stream?.close();
       observer.disconnect();
@@ -255,7 +298,7 @@
       if (id !== attempt) { socket.close(); return; }
       stream = socket;
       // xterm completes a batch of writes in one turn. Return its credits in
-      // one message, even when the tab is hidden and not getting paint frames.
+      // one message, even when the pane is hidden and not getting paint frames.
       let consumed = 0;
       const acknowledge = () => {
         if (++consumed !== 1) return;
@@ -317,7 +360,43 @@
   }
 </script>
 
-<section class="pane" hidden={!active} aria-label={editing ? 'Новое подключение' : title}>
+<section class="pane" class:grouped class:focused hidden={!visible} aria-label={editing ? 'Новое подключение' : title}>
+  {#if grouped || !editing}
+    <div class="toolbar" role="group" aria-label="Управление панелью" oncontextmenu={onMenu}
+      style:--env-color={label?.color ?? 'transparent'}>
+      {#if status === 'active'}<ShieldCheck size={17}/>{/if}
+      {#if label}<EnvironmentBadge {label} />{/if}
+      <button class="destination" {draggable} ondragstart={onDrag} ondragend={onDragEnd}
+        aria-haspopup="menu" aria-label="Меню панели" onclick={onMenu}
+        title={(editing ? title : address) + (draggable ? ' · Перетащите на другую вкладку' : '')}>
+        <span class="truncate">{editing ? title : address}</span><ChevronDown size={13}/>
+      </button>
+      {#if !editing}
+        {#if !linked}<button class="icon" aria-label="Сохранить сервер" title="Сохранить сервер" onclick={saveCopy}><BookmarkPlus size={16}/></button>{/if}
+        {#if status === 'active'}
+          <button class="files-toggle" aria-label="SFTP" aria-expanded={filesVisible} onclick={toggleFiles}
+            title={filesVisible ? 'Свернуть панель файлов' : 'Открыть файлы сервера'}>
+            <FolderOpen size={16}/><span class="action-label">SFTP</span>{#if transferring}<span class="indicator busy"></span>{/if}
+          </button>
+        {/if}
+        {#if finished}
+          <button onclick={edit}>Изменить</button>
+        {:else}
+          {@const action = status === 'active' ? 'Отключиться' : 'Отмена'}
+          <button class="disconnect" title={action} aria-label={action} onclick={() => transferring ? onInterrupt() : disconnect()}>
+            <LogOut size={15}/><span class="action-label">{action}</span>
+          </button>
+        {/if}
+      {/if}
+      {#if grouped}
+        {@const zoomLabel = maximized ? 'Восстановить раскладку' : 'Развернуть панель'}
+        <button class="icon" title="{zoomLabel} (Ctrl+Shift+Enter)" aria-label={zoomLabel} onclick={onMaximize}>
+          {#if maximized}<Minimize2 size={15}/>{:else}<Maximize2 size={15}/>{/if}
+        </button>
+        <button class="icon" title="Закрыть панель" aria-label="Закрыть панель" onclick={onClose}><X size={16}/></button>
+      {/if}
+    </div>
+  {/if}
   {#if editing}
     <div class="center">
       <form class="connect" bind:this={formEl} autocomplete="off" onsubmit={(e) => { e.preventDefault(); start(); }}>
@@ -331,27 +410,11 @@
       </form>
     </div>
   {:else}
-    <div class="toolbar">
-      {#if status === 'active'}<ShieldCheck size={17}/>{/if}
-      <span class="destination" title={address}>{address}</span>
-      {#if !linked}<button class="icon" aria-label="Сохранить сервер" title="Сохранить сервер" onclick={saveCopy}><BookmarkPlus size={16}/></button>{/if}
-      {#if status === 'active'}
-        <button class="files-toggle" aria-expanded={filesVisible} onclick={toggleFiles}
-          title={filesVisible ? 'Свернуть панель файлов' : 'Открыть файлы сервера'}>
-          <FolderOpen size={16}/>SFTP{#if transferring}<span class="indicator busy"></span>{/if}
-        </button>
-      {/if}
-      {#if finished}
-        <button onclick={edit}>Изменить</button>
-      {:else}
-        <button onclick={() => transferring ? onInterrupt() : disconnect()}><LogOut size={15}/>{status === 'active' ? 'Отключиться' : 'Отмена'}</button>
-      {/if}
-    </div>
     {#if message && !finished}<div class="error" role="alert">{message}</div>{/if}
     {#if warning}<div class="error" role="alert">{warning}</div>{/if}
   {/if}
   <main class="term-host" class:finished hidden={editing}>
-    <div class="term-mount" inert={!!question} bind:this={mountEl}></div>
+    <div class="term-mount" tabindex="-1" inert={!!question} bind:this={mountEl}></div>
     {#if question}
       <AuthPrompt {address} {question} {answer} scope={draft.scope} createsProfile={!linked} cancel={() => stop()} />
     {/if}
@@ -378,6 +441,30 @@
 </section>
 
 <style>
+  .pane .toolbar .destination { min-width: 0; padding-inline: 3px; justify-content: start; color: #d9e2e9; }
+  /* Полоса окружения лежит в верхнем отступе заголовка: геометрия не зависит от наличия метки. */
+  .toolbar { box-shadow: inset 0 3px 0 var(--env-color); }
+  .destination :global(svg) { flex: none; color: var(--muted); }
+  .destination[draggable="true"] { cursor: grab; user-select: none; }
+  .grouped .toolbar { padding: 4px 8px 4px 12px; gap: 4px; background: var(--bg-panel); }
+  .grouped.focused .toolbar { background: #122526; }
+  .pane.grouped.focused .toolbar .destination { color: #99efdd; }
+  .grouped .toolbar > :global(svg) { margin-right: 4px; }
+  .grouped .toolbar button { padding-inline: 5px; }
+  .grouped .term-host { padding: 8px 10px 6px; }
+  .grouped .ended { padding: 6px 10px; overflow: auto; max-height: 45%; }
+  .grouped > .error { overflow: auto; max-height: 25%; }
+  @container pane (max-width: 600px) {
+    .toolbar { padding-inline: 8px; gap: 3px; }
+    .toolbar button { padding-inline: 5px; }
+    .disconnect .action-label, footer .protocol, footer .protocol + span { display: none; }
+    footer { gap: 10px; padding-right: 8px; }
+    footer span:first-child { padding-inline: 8px; }
+    footer span:last-child { margin-left: auto; }
+  }
+  @container pane (max-width: 420px) {
+    .files-toggle .action-label, footer .truncate, footer span:nth-child(2):last-child { display: none; }
+  }
   .toolbar .files-toggle[aria-expanded=true] { background: #173735; color: var(--accent); }
   .ended { border-top: 1px solid var(--border); padding: 12px 16px; background: var(--bg-panel);
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }

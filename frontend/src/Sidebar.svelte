@@ -1,14 +1,23 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, Folder as FolderIcon, FolderInput, FolderPlus, History,
-    House, Keyboard, PanelsTopLeft, Pencil, Plus, Search, Server, SquareArrowOutUpRight, Star, Trash2, X } from '@lucide/svelte';
+    House, Keyboard, PanelsTopLeft, Pencil, Plus, Search, Server, SquareArrowOutUpRight,
+    SquareSplitHorizontal, SquareSplitVertical, Star, Trash2, X } from '@lucide/svelte';
   import { blank, endpoint, library, libraryError, matches, refresh, type Folder, type Profile } from './library';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
-  import type { Tab } from './tabs';
+  import EnvironmentBadge from './EnvironmentBadge.svelte';
+  import { folderEnvironment, profileEnvironment, type EnvironmentLabel } from './environment';
+  import type { Pane } from './workspace';
+  import type { Direction } from './splitLayout';
 
   export let visible: boolean;
-  export let tabs: Tab[];
+  export let sessions: readonly Pane[];
+  // Метки открытых панелей по ID (из App): список сеансов показывает те же бейджи, что вкладки.
+  export let labels: ReadonlyMap<number, EnvironmentLabel | undefined>;
   export let current: number;
   export let connect: (profile: Profile, fresh?: boolean) => void;
+  export let canSplit: boolean;
+  export let split: (profile: Profile, direction: Direction) => void;
+  export let paneMenu: (id: number, e: MouseEvent) => void;
   export let select: (id: number) => void;
   export let edit: (value: Folder | Profile, deleting?: boolean) => void;
   export let help: () => void;
@@ -24,10 +33,21 @@
   const DND = 'application/x-termflock-profile';
   let dragId: number | null = null;
   let dropTarget: number | null = null;
-  $: active = tabs.filter(t => t.status === 'active');
-  $: selected = tabs.find(t => t.id === current);
+  $: active = sessions.filter(p => p.status === 'active');
+  $: selected = sessions.find(p => p.id === current);
   $: search = query.trim().toLowerCase();
   $: groups = groupProfiles($library.folders, $library.profiles, view, search);
+
+  // Метка сервера: своя, иначе папки; «Без папки» и поиск не влияют.
+  function serverLabel(p: Profile) {
+    return profileEnvironment(p, $library.folders);
+  }
+
+  // Группа списка — папка с её серверами; редактору нужны только поля папки,
+  // иначе переименование или pencil сотрут её метку окружения.
+  function folderOf(group: { id: number; name: string; environment?: string; environmentColor?: string }): Folder {
+    return { id: group.id, name: group.name, environment: group.environment, environmentColor: group.environmentColor };
+  }
 
   function groupProfiles(folders: Folder[], profiles: Profile[], mode: number, text: string) {
     if (mode) {
@@ -70,6 +90,8 @@
   function serverMenu(p: Profile, e: MouseEvent) {
     const entries: MenuItem[] = [
       { label: 'Подключиться в новой вкладке', icon: SquareArrowOutUpRight, action: () => connect(p, true) },
+      { label: 'Подключиться справа', icon: SquareSplitHorizontal, disabled: !canSplit, action: () => split(p, 'right') },
+      { label: 'Подключиться снизу', icon: SquareSplitVertical, disabled: !canSplit, action: () => split(p, 'down') },
       { label: 'Редактировать', icon: Pencil, action: () => edit(p) },
       { label: p.favorite ? 'Убрать из избранного' : 'В избранное', icon: Star,
         action: () => refresh({ action: 'toggleFavorite', id: p.id }) },
@@ -88,7 +110,7 @@
   function folderMenu(group: { id: number; name: string }, e: MouseEvent) {
     menu.open(e, [
       { label: 'Добавить сервер', icon: Plus, action: () => edit({ ...blank(), folderId: group.id }) },
-      { label: 'Переименовать', icon: Pencil, action: () => edit({ id: group.id, name: group.name }) },
+      { label: 'Переименовать', icon: Pencil, action: () => edit(folderOf(group)) },
       { divider: true },
       { label: 'Удалить', icon: Trash2, danger: true, action: () => edit({ id: group.id, name: group.name }, true) },
     ]);
@@ -162,11 +184,14 @@
   </div>
   {#if view === 3}
     <div class="tree">
-      {#each tabs as tab (tab.id)}
-        <button class="row session" class:chosen={current === tab.id} onclick={() => select(tab.id)}>
-          <i class="indicator" class:connected={tab.status === 'active'} class:pending={tab.pending}
-            class:lost={tab.lost} class:failed={tab.error} class:busy={tab.status === 'connecting'}></i>
-          <span class="truncate">{tab.title}</span>
+      {#each sessions as pane (pane.id)}
+        {@const label = labels.get(pane.id)}
+        <button class="row session" class:chosen={current === pane.id} onclick={() => select(pane.id)}
+          oncontextmenu={e => paneMenu(pane.id, e)}>
+          <i class="indicator" class:connected={pane.status === 'active'} class:pending={pane.pending}
+            class:lost={pane.lost} class:failed={pane.error} class:busy={pane.status === 'connecting'}></i>
+          {#if label}<EnvironmentBadge {label} />{/if}
+          <span class="truncate">{pane.title}</span>
         </button>
       {/each}
     </div>
@@ -183,24 +208,31 @@
         {@const expanded = !!search || !collapsed.has(group.id)}
         <div class="group" data-folder={group.id} class:over={dropTarget === group.id}>
           {#if group.id}
+            {@const label = folderEnvironment(group)}
             <div class="row folder" role="group" oncontextmenu={(e) => folderMenu(group, e)}>
               <button class="row-main" aria-expanded={expanded} onclick={() => { query = ''; toggle(group.id); }}>
                 {#if expanded}<ChevronDown size={14}/>{:else}<ChevronRight size={14}/>{/if}
-                <FolderIcon size={16}/><span class="truncate">{group.name}</span><small>{group.rows.length}</small>
+                <FolderIcon size={16}/><span class="truncate">{group.name}</span>
+                {#if label}<EnvironmentBadge {label} />{/if}
+                <small>{group.rows.length}</small>
               </button>
-              <button class="icon pencil" title="Изменить папку" aria-label={'Изменить папку ' + group.name} onclick={() => edit({ id: group.id, name: group.name })}><Pencil size={14}/></button>
+              <button class="icon pencil" title="Изменить папку" aria-label={'Изменить папку ' + group.name} onclick={() => edit(folderOf(group))}><Pencil size={14}/></button>
             </div>
           {/if}
           {#if expanded}
             <div class:nested={group.id > 0}>
               {#each group.rows as p (p.id)}
                 {@const live = active.some(t => t.profileId === p.id && t.address === endpoint(p))}
+                {@const label = serverLabel(p)}
                 <div class="row host" role="group" class:chosen={selected?.profileId === p.id && selected.address === endpoint(p)}
                   draggable={view === 0} oncontextmenu={(e) => serverMenu(p, e)}
                   ondragstart={(e) => dragStart(e, p)} ondragend={finishDrag}>
                   <button class="row-main" title={'Подключиться: ' + endpoint(p)} onclick={() => connect(p)}>
                     <Server size={16}/>
-                    <span class="host-label"><span class="truncate">{p.name}</span><small class="truncate">{p.host}{p.port === 22 ? '' : ':' + p.port}</small></span>
+                    <span class="host-label">
+                      <span class="host-name"><span class="truncate">{p.name}</span>{#if label}<EnvironmentBadge {label} />{/if}</span>
+                      <small class="truncate">{p.host}{p.port === 22 ? '' : ':' + p.port}</small>
+                    </span>
                     {#if live}<i class="indicator connected"></i>{/if}
                   </button>
                   <button class="icon favorite" class:marked={p.favorite} title={p.favorite ? 'Убрать из избранного' : 'В избранное'}

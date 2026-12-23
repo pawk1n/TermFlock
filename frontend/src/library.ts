@@ -1,15 +1,23 @@
 import { writable } from 'svelte/store';
 import { control, openStream } from './stream';
+import { cleanEnvironment } from './environment.ts';
+import { endpoint } from './endpoint.ts';
+
+export { endpoint };
 
 export type Scope = '' | 'device' | 'session';
 export type Draft = { value: string; scope: Scope; forget?: boolean };
 export function freshDraft(): Draft { return { value: '', scope: '' }; }
 
-export type Folder = { id: number; name: string };
+// Метка окружения — сырые поля из снимка: пустые строки значат «без своей
+// метки», наследование от папки решает environment.ts. Поля необязательные:
+// их нет у разовых подключений и в снимках старых сборок.
+export type Folder = { id: number; name: string; environment?: string; environmentColor?: string };
 export type Profile = {
   id: number; name: string; folderId: number; favorite: boolean; lastUsed: number;
   host: string; user: string; port: number;
   auth: 'password' | 'key' | 'agent' | 'interactive'; keyPath: string; mfa: boolean;
+  environment?: string; environmentColor?: string; environmentDisabled?: boolean;
   saved?: Scope;
 };
 type Snapshot = { profiles: Profile[]; folders: Folder[]; savedId?: number; warning?: string };
@@ -77,12 +85,9 @@ export function blank(): Profile {
 export function normalize(p: Profile): Profile {
   return { ...p, name: p.name.trim(), user: p.user.trim(),
     host: p.host.trim().replace(/^\[([a-fA-F0-9:]+)\]$/, '$1'),
-    keyPath: p.auth === 'key' ? p.keyPath.trim() : '', mfa: p.auth !== 'interactive' && p.mfa };
-}
-
-export function endpoint(p: Profile) {
-  const host = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
-  return `${p.user}@${host}:${p.port}`;
+    keyPath: p.auth === 'key' ? p.keyPath.trim() : '', mfa: p.auth !== 'interactive' && p.mfa,
+    // Метка не часть адреса входа, но сохраняется и копируется вместе с профилем.
+    ...cleanEnvironment(p) };
 }
 
 export function loginTarget(p: Profile) {

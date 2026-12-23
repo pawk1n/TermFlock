@@ -202,7 +202,7 @@
   {/if}
   <div class="listing" bind:this={list} aria-busy={!!busy}>
     <div class="grid columns">
-      <span>Имя</span><span>Размер</span><span>Изменён</span><span class="mode">Права</span><span class="owner">UID:GID</span>
+      <span>Имя</span><span>Размер</span><span class="modified">Изменён</span><span class="mode">Права</span><span class="owner">UID:GID</span>
     </div>
     {#each shown as entry}
       <div class="grid item" class:chosen={entry === selected} role="group" oncontextmenu={e => context(e, entry)}>
@@ -215,7 +215,7 @@
           <bdi class="truncate">{entry.name}</bdi>
         </button>
         <span>{entry.kind === 'file' ? bytes(entry.size) : '—'}</span>
-        <span>{entry.mtime ? date.format(entry.mtime * 1000) : '—'}</span>
+        <span class="modified">{entry.mtime ? date.format(entry.mtime * 1000) : '—'}</span>
         <code class="mode">{entry.mode}</code>
         <span class="owner truncate">{entry.owner}</span>
         <button class="icon more" aria-label={'Действия: ' + entry.name} disabled={!!busy} onclick={e => context(e, entry)}><Ellipsis size={16}/></button>
@@ -297,5 +297,19 @@
     .bar { padding-inline: 6px; gap: 0; }
     strong, .mode { display: none; }
     .grid { grid-template-columns: minmax(0,1fr) 80px 114px 26px; }
+  }
+  @container (max-width: 400px) {
+    .modified { display: none; }
+    .grid { grid-template-columns: minmax(0,1fr) 74px 26px; padding-inline: 8px; }
+    .bar { padding-inline: 3px; }
+    .bar button.icon, .bar .transfer { width: 24px; padding: 0; }
+    .path { margin-inline: 1px; }
+    .info { padding-inline: 5px; gap: 4px; font-size: 11px; }
+    .info button { padding-inline: 4px; }
+  }
+  @container pane (max-height: 360px) {
+    .sftp { min-height: min(100px, 60%); }
+    .bar, .info { height: 30px; min-height: 30px; }
+    .grid { min-height: 24px; }
   }
 </style>

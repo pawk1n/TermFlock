@@ -3,6 +3,8 @@
 /frontend/dist/
 /frontend/.vite/
 /frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
 /coverage.out
 *.test
 *.exe

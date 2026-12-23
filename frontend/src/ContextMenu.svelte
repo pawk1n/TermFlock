@@ -25,8 +25,10 @@
     at.preventDefault();
     previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     items = entries;
-    x = at.clientX;
-    y = at.clientY;
+    const anchor = at.type === 'click' && at.currentTarget instanceof Element
+      ? at.currentTarget.getBoundingClientRect() : null;
+    x = anchor?.left ?? at.clientX;
+    y = anchor?.bottom ?? at.clientY;
     sub = null;
     visible = true;
     // The cursor point is not a safe anchor: a small or zoomed WebView2 window
@@ -52,7 +54,7 @@
   }
 
   function expand(item: MenuEntry, row: HTMLElement) {
-    if (!item.children?.length) { sub = null; return; }
+    if (item.disabled || !item.children?.length) { sub = null; return; }
     const edge = menuEl.getBoundingClientRect();
     sub = { entries: item.children, x: edge.right + 1, y: row.getBoundingClientRect().top };
     void tick().then(() => {
@@ -65,11 +67,29 @@
   }
 
   function key(e: KeyboardEvent) {
-    if (!visible || e.key !== 'Escape') return;
+    if (!visible || e.isComposing) return;
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      close();
+      previous?.focus({ preventScroll: true });
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const root = subEl?.contains(document.activeElement) ? subEl : menuEl;
+      const rows = [...root.querySelectorAll<HTMLButtonElement>('button:enabled')];
+      if (!rows.length) return;
+      const index = rows.findIndex(row => row === document.activeElement);
+      if (root === menuEl) sub = null;
+      const next = e.key === 'ArrowDown' ? index + 1 : index <= 0 ? rows.length - 1 : index - 1;
+      rows[next % rows.length]?.focus();
+    } else if (e.key === 'ArrowRight' && menuEl.contains(document.activeElement)) {
+      const row = document.activeElement;
+      if (!(row instanceof HTMLButtonElement) || !row.hasAttribute('aria-haspopup')) return;
+      row.click();
+      void tick().then(() => subEl?.querySelector<HTMLButtonElement>('button:enabled')?.focus());
+    } else if (e.key === 'ArrowLeft' && sub) {
+      menuEl.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+      sub = null;
+    } else return;
     e.preventDefault();
     e.stopPropagation();
-    close();
-    previous?.focus({ preventScroll: true });
   }
 
   function press(e: PointerEvent) {
@@ -89,6 +109,8 @@
         <hr class="sep" />
       {:else}
         <button type="button" role="menuitem" class:danger={item.danger} disabled={item.disabled}
+          aria-haspopup={item.children ? 'menu' : undefined}
+          aria-expanded={item.children ? sub?.entries === item.children : undefined}
           onpointerenter={(e) => expand(item, e.currentTarget)}
           onclick={(e) => { if (item.children) expand(item, e.currentTarget); else pick(item); }}>
           {#if item.icon}<svelte:component this={item.icon} size={15} />{/if}
@@ -120,7 +142,7 @@
     position: fixed;
     z-index: 40;
     min-width: 196px;
-    max-width: 280px;
+    max-width: min(340px, calc(100vw - 16px));
     max-height: calc(100vh - 16px);
     overflow-y: auto;
     outline: none;
@@ -148,6 +170,7 @@
     color: #c9d4de;
     font: 13px 'Segoe UI', system-ui, sans-serif;
     justify-content: start;
+    text-align: left;
     flex-shrink: 0;
     cursor: pointer;
   }

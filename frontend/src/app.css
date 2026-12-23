@@ -89,6 +89,8 @@ aside .search { margin: 0 13px 13px; flex: none; }
 .nested { margin: 0 0 5px 16px; border-left: 1px solid var(--border); padding-left: 4px; }
 .host .row-main { height: 46px; color: #c4d1dc; }
 .host-label { display: grid; min-width: 0; gap: 2px; flex: 1; }
+/* Имя сервера и метка окружения в одной строке: имя обрезается, метка остаётся. */
+.host-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .host-label small { margin: 0; font: 12px Consolas,monospace; }
 .row.chosen { background: #173735; color: #89f2db; }
 .row.chosen .row-main,.row.chosen .row-main svg { color: #89f2db; }
@@ -276,4 +278,29 @@ main.term-host {
   .connect .fields { margin-bottom: 8px; }
   .connect input:not([type=checkbox]), .connect select { height: 32px; }
   .connect .actions { margin-top: 9px; padding-top: 9px; }
+}
+
+/* Размер отдельной панели может быть намного меньше размера окна. */
+@container pane (max-width: 560px) or (max-height: 530px) {
+  .center { padding: 12px 16px; scrollbar-width: thin; }
+  .connect h1 { font-size: 18px; margin-bottom: 12px; }
+  .connect .fields { gap: 8px; margin-bottom: 10px; }
+  .connect .fields.server { grid-template-columns: minmax(0, 1fr) 82px; }
+  .connect input:not([type=checkbox]), .connect select { height: 32px; }
+  .connect .secret-input button { top: 3px; }
+  .connect .actions { margin-top: 10px; padding-top: 10px; gap: 6px; flex-wrap: wrap; }
+  .connect .actions button { height: 32px; padding-inline: 8px; font-size: 13px; }
+  .prompt h2 { font-size: 16px; }
+  .prompt .actions { flex-wrap: wrap; }
+}
+@container pane (max-width: 380px) {
+  .connect .fields:not(.server) { grid-template-columns: 1fr; }
+  .connect .actions svg { display: none; }
+}
+@container pane (max-height: 455px) {
+  .grouped .center { padding: 8px 12px; }
+  .grouped .connect h1 { display: none; }
+  .grouped .connect .fields, .grouped .connect .secret-field { margin-bottom: 6px; }
+  .grouped .connect .remember { margin-top: 2px; }
+  .grouped .connect .actions { margin-top: 6px; padding-top: 6px; }
 }

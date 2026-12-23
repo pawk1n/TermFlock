@@ -1,0 +1,151 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { connect, startApp, type Stream } from './terminal';
+
+const tabs = (page: Page) => page.getByRole('navigation', { name: 'Вкладки' }).getByRole('group');
+const input = (pane: Locator) => pane.getByRole('textbox', { name: 'Terminal input' });
+const title = (pane: Locator) => pane.getByRole('button', { name: 'Меню панели' });
+const menu = (page: Page, name: string) => page.getByRole('menuitem', { name });
+
+async function upload(pane: Locator, stream: Stream) {
+  await pane.getByRole('button', { name: 'SFTP', exact: true }).click();
+  await pane.getByRole('button', { name: 'Загрузить на сервер' }).click();
+  await expect.poll(() => stream.files).toEqual([{ action: 'list', id: 1 }, { action: 'upload', id: 2 }]);
+  stream.socket.send(Buffer.from(JSON.stringify({ type: 'sftpProgress', id: 2, name: 'sample', done: 25, total: 100 })));
+  await expect(pane.getByRole('progressbar')).toHaveAttribute('value', '25');
+}
+
+test('перенос вниз, отделение и перетаскивание сохраняют xterm, историю и передачу SFTP', async ({ page }) => {
+  const streams = await startApp(page);
+  const a = await connect(page, 'a.test');
+  const b = await connect(page, 'b.test');
+  await input(b).evaluate(el => el.setAttribute('data-live', 'original'));
+  streams[1].socket.send(Buffer.from('\0before-move'));
+  await expect(b).toContainText('before-move');
+  await upload(b, streams[1]);
+  await title(b).click();
+  await menu(page, 'Перенести в другую вкладку').click();
+  const dialog = page.getByRole('dialog', { name: 'Перенести панель' });
+  await expect(dialog.getByRole('combobox')).toContainText('tester@a.test');
+  await dialog.getByRole('button', { name: 'Вниз' }).click();
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.getByRole('separator')).toHaveAttribute('aria-orientation', 'horizontal');
+  await expect(a).toBeVisible();
+  await expect(input(b)).toBeFocused();
+  await expect(b.getByRole('progressbar')).toHaveAttribute('value', '25');
+  await title(b).click();
+  await menu(page, 'В отдельную вкладку').click();
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(a).toBeHidden();
+  await expect(input(b)).toBeFocused();
+  await title(b).dragTo(tabs(page).first());
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.getByRole('separator')).toHaveAttribute('aria-orientation', 'vertical');
+  await expect(input(b)).toHaveAttribute('data-live', 'original');
+  await expect(b).toContainText('before-move');
+  await expect(input(b)).toBeFocused();
+  await page.keyboard.type('still-here');
+  await expect.poll(() => streams.map(s => s.input)).toEqual(['', 'still-here']);
+  streams[1].socket.send(Buffer.from(JSON.stringify({ type: 'sftp', id: 2 })));
+  await expect(b.getByText('Файл загружен на сервер')).toBeVisible();
+  expect(streams[1].files.map(r => r.action)).toEqual(['list', 'upload', 'list']);
+  expect(streams.map(s => s.closed)).toEqual([false, false]);
+  expect(await page.pageErrors()).toEqual([]);
+});
+
+test('закрытие фоновой группы учитывает скрытые передачи и их завершение во время подтверждения', async ({ page }) => {
+  const streams = await startApp(page);
+  const a = await connect(page, 'a.test');
+  await upload(a, streams[0]);
+  await page.keyboard.press('Control+Shift+e');
+  const b = await connect(page, 'b.test');
+  await upload(b, streams[1]);
+  await b.getByRole('button', { name: 'Развернуть панель' }).click();
+  const other = await connect(page, 'other.test');
+  const close = tabs(page).first().getByRole('button', { name: 'Закрыть вкладку: 2 панели' });
+  const dialog = page.getByRole('dialog', { name: 'Закрыть вкладку?' });
+  await close.click();
+  await expect(dialog.getByRole('listitem')).toHaveCount(2);
+  await expect(dialog).toContainText('tester@a.test:22');
+  await expect(dialog).toContainText('tester@b.test:22');
+  await expect(dialog).not.toContainText('other.test');
+  await expect(dialog.getByRole('alert')).toContainText('SFTP: 2');
+  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(input(other)).toBeFocused();
+  expect(streams.map(s => s.closed)).toEqual([false, false, false]);
+  await close.click();
+  streams[0].socket.send(Buffer.from(JSON.stringify({ type: 'sftp', id: 2 })));
+  await expect(dialog.getByRole('alert')).toContainText('SFTP: 1');
+  streams[0].socket.send(Buffer.from(JSON.stringify({ type: 'ended', code: 0 })));
+  await expect(dialog.getByRole('listitem').first()).toContainText('Не подключён');
+  await dialog.getByRole('button', { name: 'Закрыть вкладку' }).click();
+  await expect(tabs(page)).toHaveCount(1);
+  await expect.poll(() => streams.map(s => s.closed)).toEqual([true, true, false]);
+  await expect(input(other)).toBeFocused();
+  await page.keyboard.type('untouched');
+  await expect.poll(() => streams[2].input).toBe('untouched');
+});
+
+test('Ctrl+Shift+W касается только выбранной панели, групповое закрытие оставляет пустую вкладку', async ({ page }) => {
+  const streams = await startApp(page);
+  const a = await connect(page, 'a.test');
+  await upload(a, streams[0]);
+  await page.keyboard.press('Control+Shift+e');
+  await connect(page, 'b.test');
+  await page.keyboard.press('Control+Shift+w');
+  const single = page.getByRole('dialog', { name: 'Закрыть панель?' });
+  await expect(single).toContainText('tester@b.test:22');
+  await expect(single).not.toContainText('a.test');
+  await expect(single.getByRole('alert')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await tabs(page).first().click({ button: 'right' });
+  await menu(page, 'Закрыть вкладку').click();
+  const group = page.getByRole('dialog', { name: 'Закрыть вкладку?' });
+  await expect(group.getByRole('alert')).toContainText('SFTP: 1');
+  await group.getByRole('button', { name: 'Закрыть вкладку' }).click();
+  await expect.poll(() => streams.map(s => s.closed)).toEqual([true, true]);
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.getByRole('textbox', { name: 'Сервер', exact: true })).toBeFocused();
+});
+
+test('полная вкладка не принимает перетаскивание, отмена переноса сохраняет выбор и черновик', async ({ page }) => {
+  const streams = await startApp(page);
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Control+Shift+e');
+  await page.keyboard.press('Control+Shift+t');
+  const host = page.getByRole('textbox', { name: 'Сервер', exact: true });
+  await host.fill('draft.test');
+  const a = await connect(page, 'a.test');
+  await title(a).dragTo(tabs(page).first());
+  await expect(tabs(page)).toHaveCount(3);
+  await title(a).click();
+  await menu(page, 'Перенести в другую вкладку').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('option').first()).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(input(a)).toBeFocused();
+  await expect(tabs(page)).toHaveCount(3);
+  await title(a).click();
+  await menu(page, 'Перенести в другую вкладку').click();
+  await dialog.getByRole('button', { name: 'Вправо' }).click();
+  await expect(host).toHaveValue('draft.test');
+  await expect(input(a)).toBeFocused();
+  await expect(tabs(page)).toHaveCount(2);
+  expect(streams.map(s => s.closed)).toEqual([false]);
+});
+
+test('перенос выбранной панели в узком окне прокручивает раскладку до неё', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  await startApp(page);
+  await page.keyboard.press('Control+Shift+e');
+  await page.keyboard.press('Control+Shift+e');
+  await page.keyboard.press('Control+Shift+t');
+  const a = await connect(page, 'a.test');
+  await page.keyboard.press('Control+Shift+e');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(input(a)).toBeFocused();
+  await title(a).dragTo(tabs(page).first());
+  await expect(page.getByRole('separator')).toHaveCount(3);
+  await expect(input(a)).toBeFocused();
+  await expect(a).toBeInViewport({ ratio: .95, timeout: 2000 });
+});

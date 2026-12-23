@@ -1,6 +1,8 @@
 // Package library сохраняет профили SSH-подключений и папки в локальной
 // базе SQLite. Пароли и приватные ключи не хранятся: для аутентификации по
-// ключу сохраняется только путь к файлу ключа.
+// ключу сохраняется только путь к файлу ключа. Цветовые метки окружений
+// хранятся вместе с профилем или папкой; наследование метки от папки
+// определяет клиент по FolderID и сырым полям снимка.
 package library
 
 import (
@@ -46,6 +48,11 @@ const busyTimeout = 5000
 const schemaVersion = 1
 
 // Profile — профиль SSH-подключения. FolderID 0 означает «без папки».
+//
+// Метка окружения: пустые Environment и EnvironmentColor означают, что своей
+// метки нет, и профиль наследует метку папки (решает клиент по FolderID).
+// EnvironmentDisabled — явно без метки, отменяет наследование; вместе с именем
+// или цветом не сохраняется. Снимок отдаёт сохранённые значения как есть.
 type Profile struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
@@ -57,14 +64,23 @@ type Profile struct {
 	MFA      bool   `json:"mfa"`
 	FolderID int64  `json:"folderId"`
 	Favorite bool   `json:"favorite"`
-	LastUsed int64  `json:"lastUsed"`        // UnixMilli, клиентом не задаётся.
-	Saved    string `json:"saved,omitempty"` // scope only, never the secret or its reference
+	LastUsed int64  `json:"lastUsed"` // UnixMilli, клиентом не задаётся.
+
+	Environment         string `json:"environment"`         // 1–16 кодовых точек после trim, "" — нет своей метки
+	EnvironmentColor    string `json:"environmentColor"`    // #RRGGBB, "" — нет своей метки
+	EnvironmentDisabled bool   `json:"environmentDisabled"` // явно без метки, отменяет наследование от папки
+
+	Saved string `json:"saved,omitempty"` // scope only, never the secret or its reference
 }
 
-// Folder — папка для группировки профилей.
+// Folder — папка для группировки профилей. Пустые Environment и
+// EnvironmentColor означают «без метки».
 type Folder struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+
+	Environment      string `json:"environment"`      // 1–16 кодовых точек после trim
+	EnvironmentColor string `json:"environmentColor"` // #RRGGBB
 }
 
 // Request — команда для Store.Apply.
@@ -126,6 +142,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS profile_secrets (
 		profile_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL, scope TEXT NOT NULL
 	)`); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	// Цветовые метки окружений — такое же аддитивное расширение для базы 0.3.7.
+	if err := s.ensureEnvironmentColumns(); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return s, nil
@@ -242,6 +262,46 @@ func (s *Store) migrate() error {
 	}
 }
 
+// ensureEnvironmentColumns добавляет колонки цветовых меток в базу, созданную ранней
+// сборкой. Расширение аддитивное: user_version не меняется, у колонок есть
+// умолчания, поэтому TermFlock 0.3.7 продолжает читать и писать ту же базу,
+// не задевая метки. Вызывается при каждом открытии; повтор ничего не меняет.
+func (s *Store) ensureEnvironmentColumns() error {
+	for _, c := range []struct {
+		table, name, ddl string
+	}{
+		{"profiles", "environment", `TEXT NOT NULL DEFAULT ''`},
+		{"profiles", "environment_color", `TEXT NOT NULL DEFAULT ''`},
+		{"profiles", "environment_disabled", `INTEGER NOT NULL DEFAULT 0`},
+		{"folders", "environment", `TEXT NOT NULL DEFAULT ''`},
+		{"folders", "environment_color", `TEXT NOT NULL DEFAULT ''`},
+	} {
+		present, err := s.hasColumn(c.table, c.name)
+		if err != nil {
+			return fmt.Errorf("не удалось проверить схему базы данных: %w", err)
+		}
+		if present {
+			continue
+		}
+		_, err = s.db.Exec("ALTER TABLE " + c.table + " ADD COLUMN " + c.name + " " + c.ddl)
+		if err != nil {
+			// Второй экземпляр мог успеть добавить колонку. Проверяем результат,
+			// не полагаясь на текст ошибки конкретного драйвера SQLite.
+			if added, checkErr := s.hasColumn(c.table, c.name); checkErr != nil || !added {
+				return fmt.Errorf("не удалось расширить схему базы данных: %w", errors.Join(err, checkErr))
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) hasColumn(table, name string) (bool, error) {
+	var present bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`,
+		table, name).Scan(&present)
+	return present, err
+}
+
 // snapshot загружает полное состояние. Вызывается под s.mu.
 func (s *Store) snapshot() (Snapshot, error) {
 	profiles, err := s.loadProfiles()
@@ -261,6 +321,7 @@ func (s *Store) snapshot() (Snapshot, error) {
 func (s *Store) loadProfiles() ([]Profile, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, host, port, user, auth, key_path, mfa, folder_id, favorite, last_used,
+		       environment, environment_color, environment_disabled,
 		       CASE scope WHEN 'device' THEN 'device' WHEN ? THEN 'session' ELSE '' END
 		FROM profiles LEFT JOIN profile_secrets ON profile_id = id`, s.session)
 	if err != nil {
@@ -271,13 +332,15 @@ func (s *Store) loadProfiles() ([]Profile, error) {
 	profiles := []Profile{}
 	for rows.Next() {
 		var p Profile
-		var mfa, favorite int
+		var mfa, favorite, disabled int
 		if err := rows.Scan(&p.ID, &p.Name, &p.Host, &p.Port, &p.User, &p.Auth,
-			&p.KeyPath, &mfa, &p.FolderID, &favorite, &p.LastUsed, &p.Saved); err != nil {
+			&p.KeyPath, &mfa, &p.FolderID, &favorite, &p.LastUsed,
+			&p.Environment, &p.EnvironmentColor, &disabled, &p.Saved); err != nil {
 			return nil, fmt.Errorf("не удалось загрузить профили: %w", err)
 		}
 		p.MFA = mfa != 0
 		p.Favorite = favorite != 0
+		p.EnvironmentDisabled = disabled != 0
 		profiles = append(profiles, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -288,7 +351,7 @@ func (s *Store) loadProfiles() ([]Profile, error) {
 
 // loadFolders загружает все папки. Вызывается под s.mu.
 func (s *Store) loadFolders() ([]Folder, error) {
-	rows, err := s.db.Query(`SELECT id, name FROM folders`)
+	rows, err := s.db.Query(`SELECT id, name, environment, environment_color FROM folders`)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось загрузить папки: %w", err)
 	}
@@ -297,7 +360,7 @@ func (s *Store) loadFolders() ([]Folder, error) {
 	folders := []Folder{}
 	for rows.Next() {
 		var f Folder
-		if err := rows.Scan(&f.ID, &f.Name); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Environment, &f.EnvironmentColor); err != nil {
 			return nil, fmt.Errorf("не удалось загрузить папки: %w", err)
 		}
 		folders = append(folders, f)
@@ -351,6 +414,14 @@ func (s *Store) saveProfile(p *Profile, change SecretChange) error {
 	default:
 		return errors.New("неизвестный метод аутентификации")
 	}
+	environment, color, err := checkLabel(p.Environment, p.EnvironmentColor)
+	if err != nil {
+		return err
+	}
+	if p.EnvironmentDisabled && environment != "" {
+		return errors.New("у сервера без метки окружения не может быть имени или цвета окружения")
+	}
+	p.Environment, p.EnvironmentColor = environment, color
 	// A second instance may delete the folder while the editor is open.
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -370,9 +441,11 @@ func (s *Store) saveProfile(p *Profile, change SecretChange) error {
 
 	if p.ID == 0 {
 		res, err := tx.Exec(`
-			INSERT INTO profiles (name, host, port, user, auth, key_path, mfa, folder_id, favorite, last_used)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-			p.Name, p.Host, p.Port, p.User, p.Auth, p.KeyPath, b2i(p.MFA), p.FolderID, b2i(p.Favorite))
+			INSERT INTO profiles (name, host, port, user, auth, key_path, mfa, folder_id, favorite, last_used,
+				environment, environment_color, environment_disabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			p.Name, p.Host, p.Port, p.User, p.Auth, p.KeyPath, b2i(p.MFA), p.FolderID, b2i(p.Favorite),
+			p.Environment, p.EnvironmentColor, b2i(p.EnvironmentDisabled))
 		if err != nil {
 			return fmt.Errorf("не удалось сохранить профиль: %w", err)
 		}
@@ -390,9 +463,11 @@ func (s *Store) saveProfile(p *Profile, change SecretChange) error {
 	res, err := tx.Exec(`
 		UPDATE profiles SET
 			name = ?, host = ?, port = ?, user = ?, auth = ?, key_path = ?,
-			mfa = ?, folder_id = ?, favorite = ?
+			mfa = ?, folder_id = ?, favorite = ?,
+			environment = ?, environment_color = ?, environment_disabled = ?
 		WHERE id = ?`,
-		p.Name, p.Host, p.Port, p.User, p.Auth, p.KeyPath, b2i(p.MFA), p.FolderID, b2i(p.Favorite), p.ID)
+		p.Name, p.Host, p.Port, p.User, p.Auth, p.KeyPath, b2i(p.MFA), p.FolderID, b2i(p.Favorite),
+		p.Environment, p.EnvironmentColor, b2i(p.EnvironmentDisabled), p.ID)
 	if err != nil {
 		return fmt.Errorf("не удалось сохранить профиль: %w", err)
 	}
@@ -409,9 +484,15 @@ func (s *Store) saveFolder(f Folder) error {
 	if f.Name == "" {
 		return fmt.Errorf("укажите имя папки")
 	}
+	environment, color, err := checkLabel(f.Environment, f.EnvironmentColor)
+	if err != nil {
+		return err
+	}
+	f.Environment, f.EnvironmentColor = environment, color
 
 	if f.ID == 0 {
-		_, err := s.db.Exec(`INSERT INTO folders (name) VALUES (?)`, f.Name)
+		_, err := s.db.Exec(`INSERT INTO folders (name, environment, environment_color) VALUES (?, ?, ?)`,
+			f.Name, f.Environment, f.EnvironmentColor)
 		if err != nil {
 			if isUniqueViolation(err) {
 				return fmt.Errorf("папка с таким именем уже существует")
@@ -421,7 +502,8 @@ func (s *Store) saveFolder(f Folder) error {
 		return nil
 	}
 
-	res, err := s.db.Exec(`UPDATE folders SET name = ? WHERE id = ?`, f.Name, f.ID)
+	res, err := s.db.Exec(`UPDATE folders SET name = ?, environment = ?, environment_color = ? WHERE id = ?`,
+		f.Name, f.Environment, f.EnvironmentColor, f.ID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("папка с таким именем уже существует")
