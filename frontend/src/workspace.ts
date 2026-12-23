@@ -20,7 +20,7 @@ export type PaneState = {
   address: string;
 };
 
-export type Pane = PaneState & { id: number; initial?: Profile };
+export type Pane = PaneState & { id: number; initial?: Profile; manual?: boolean };
 
 // Вкладка знает только раскладку из ID панелей и сфокусированную панель.
 export type WorkspaceTab = { id: number; layout: Layout; focused: number; maximized?: boolean };
@@ -39,7 +39,7 @@ export type Workspace = {
 export const paneLimit = 50;
 
 // Начальное состояние панели.
-function createPane(id: number, initial?: Profile): Pane {
+export function createPane(id: number, initial?: Profile): Pane {
   return { id, initial, title: initial?.name || 'Новая сессия', status: 'idle', pending: false, error: false,
     lost: false, transferring: false, empty: !initial, profileId: 0, address: '' };
 }

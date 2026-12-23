@@ -1,4 +1,4 @@
-// TermFlock Technology Preview.
+// TermFlock — SSH-терминал для Windows.
 package main
 
 import (
@@ -21,7 +21,7 @@ func main() {
 	}
 
 	profiles := &Library{}
-	app := application.New(application.Options{
+	options := application.Options{
 		Name:        "TermFlock",
 		Description: "TermFlock — SSH-терминал",
 		Services: []application.Service{
@@ -32,13 +32,21 @@ func main() {
 			DisableLogging: true,
 		},
 		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
-	})
+	}
+	title := "TermFlock"
+	if portable {
+		if err := configurePortable(&options); err != nil {
+			log.Fatal(err)
+		}
+		title += " Portable"
+	}
+	app := application.New(options)
 	app.HandleStream("terminal", profiles.handleTerminal)
 	app.HandleStream("saveProfile", profiles.saveProfile)
 
 	// Единственное окно TermFlock.
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "TermFlock",
+		Title:            title,
 		Width:            1240,
 		Height:           800,
 		MinWidth:         640,

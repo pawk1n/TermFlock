@@ -18,6 +18,26 @@ function fixture() {
   };
 }
 
+test('вставка из буфера показывает унаследованную метку и адрес выбранного терминала', async ({ page }) => {
+  const streams = await startApp(page, { library: fixture() });
+  await server(page, 'web').click();
+  const target = page.getByRole('textbox', { name: 'Terminal input' });
+  await expect(target).toBeFocused();
+  await target.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'date\n');
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const dialog = page.getByRole('dialog', { name: 'Проверка вставки' });
+  await expect(dialog).toContainText('tester@web.test:22');
+  await expect(dialog).toContainText('PROD');
+  await page.keyboard.press('Control+Shift+E');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(streams[0].input).toBe('');
+  await expect(target).toBeFocused();
+});
+
 async function save(page: Page) {
   await editor(page).getByRole('button', { name: 'Сохранить' }).click();
   await expect(editor(page)).toBeHidden();

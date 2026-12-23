@@ -24,7 +24,11 @@
 # This file is ASCII-only on purpose: PowerShell 5.1 reads ASCII the same way
 # with or without a BOM, under any system code page.
 
+param([switch]$Portable)
+
 $ErrorActionPreference = 'Stop'
+$tags = if ($Portable) { 'production,portable' } else { 'production' }
+$mode = if ($Portable) { 'portable' } else { 'production' }
 $startedAt = Get-Date
 
 function Assert-Step([string]$Name, [int]$ExitCode) {
@@ -88,7 +92,7 @@ try {
 
         Write-Host ''
         Write-Host '==> frontend: npm.cmd run build'
-        & npm.cmd run build
+        & npm.cmd run build -- --mode $mode
         Assert-Step 'npm.cmd run build' $LASTEXITCODE
     }
     finally {
@@ -99,6 +103,7 @@ try {
 
     $binDir = Join-Path $root 'bin'
     $exeName = 'TermFlock-{0}.exe' -f $version
+    if ($Portable) { $exeName = 'TermFlock-{0}-Portable.exe' -f $version }
     $exePath = Join-Path $binDir $exeName
     $sysoPath = Join-Path $root 'rsrc_windows_amd64.syso'
 
@@ -106,12 +111,12 @@ try {
     try {
         Write-Host ''
         Write-Host '==> go test -mod=readonly ./...'
-        & go test -mod=readonly ./...
+        & go test -mod=readonly -tags $tags ./...
         Assert-Step 'go test' $LASTEXITCODE
 
         Write-Host ''
         Write-Host '==> go vet -mod=readonly ./...'
-        & go vet -mod=readonly ./...
+        & go vet -mod=readonly -tags $tags ./...
         Assert-Step 'go vet' $LASTEXITCODE
 
         if (-not (Test-Path -LiteralPath $sysoPath)) {
@@ -127,7 +132,7 @@ try {
 
         Write-Host ''
         Write-Host '==> go build -tags production -trimpath -ldflags "-H windowsgui -s -w"'
-        & go build -tags production -trimpath -ldflags "-H windowsgui -s -w" -o $exePath .
+        & go build -buildvcs=false -mod=readonly -tags $tags -trimpath -ldflags "-H windowsgui -s -w" -o $exePath .
         Assert-Step 'go build' $LASTEXITCODE
     }
     finally {

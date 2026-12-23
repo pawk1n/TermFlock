@@ -14,6 +14,9 @@
   import SftpPanel from './SftpPanel.svelte';
   import EnvironmentBadge from './EnvironmentBadge.svelte';
   import type { EnvironmentLabel } from './environment';
+  import { theme, terminalThemes } from './theme';
+  import { inspectPaste } from './safePaste';
+  import PasteDialog from './PasteDialog.svelte';
 
   export let visible: boolean;
   export let focused: boolean;
@@ -28,6 +31,7 @@
   export let onDrag: (e: DragEvent) => void;
   export let onDragEnd: () => void;
   export let initial: Profile | undefined;
+  export let manual = false;
   export let save: (profile: Profile, onSave: (p: Profile) => void, draft?: Draft) => void;
   export let onClose: () => void;
   export let onInterrupt: () => void;
@@ -53,9 +57,13 @@
   let files: SftpPanel | undefined;
   let filesVisible = false, filesOpened = false, transferring = false;
   let attempt = 0;
+  let pendingPaste: { text: string; id: number; terminal: Terminal; socket: WebSocket } | undefined;
   const encoder = new TextEncoder();
   $: address = endpoint(profile);
   $: linked = savedTarget === loginTarget(profile) ? profile.id : 0;
+  $: bookmarkProfile = linked && $library.profiles.some(p => p.id === linked && endpoint(p) === address) ? linked : 0;
+  $: if (term) term.options.theme = terminalThemes[$theme];
+  $: if (!visible || !focused || status !== 'active' || question) pendingPaste = undefined;
   $: title = linked ? profile.name : editing ? profile.host.trim() || 'Новая сессия' : address;
   $: editing = status === 'idle' && !finished;
   $: empty = editing && !initial && !profile.host && !profile.user && !profile.keyPath &&
@@ -152,6 +160,40 @@
     input(stream, bytes);
   }
 
+  function canPaste() {
+    return visible && focused && status === 'active' && !question && !pendingPaste &&
+      stream?.readyState === WebSocket.OPEN && !document.querySelector('dialog[open], [role="menu"]');
+  }
+
+  function paste(text: string, forcePreview: boolean) {
+    if (!text || !term || !stream || !canPaste()) return false;
+    const check = inspectPaste(text, term.modes.bracketedPasteMode);
+    if (check.tooLarge) {
+      message = 'Вставка больше 1 МиБ отменена. Разделите текст на части.';
+      return false;
+    }
+    if (forcePreview || check.preview) pendingPaste = { text, id: attempt, terminal: term, socket: stream };
+    else term.paste(text);
+    return true;
+  }
+
+  export function previewCommand(text: string) {
+    return paste(text, true);
+  }
+
+  function finishPaste(text?: string) {
+    const original = pendingPaste;
+    pendingPaste = undefined;
+    if (!original || !term || original.id !== attempt || original.terminal !== term ||
+        original.socket !== stream || !canPaste()) return;
+    if (text) {
+      // Удалённая программа могла изменить режим терминала, пока открыт диалог.
+      if (inspectPaste(text, term.modes.bracketedPasteMode).allowed) term.paste(text);
+      else message = 'Текст не прошёл проверку. Вставка отменена.';
+    }
+    term.focus();
+  }
+
   function resize() {
     if (!term) return;
     size = `${term.cols} × ${term.rows}`;
@@ -167,10 +209,7 @@
       cursorBlink: false, disableStdin: true,
       fontFamily: '"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
       fontSize: 15, scrollback: 2000,
-      theme: {
-        background: '#0b1015', foreground: '#d9e2e9', cursor: '#4cddc0',
-        selectionBackground: 'rgba(45, 212, 191, 0.25)', cyan: '#2dd4bf', brightCyan: '#5eead4'
-      }
+      theme: terminalThemes[$theme]
     });
     fit = new FitAddon();
     term.loadAddon(fit);
@@ -200,7 +239,14 @@
     observer.observe(mountEl);
     const inputEvents = ['keydown', 'keypress', 'input', 'paste', 'compositionstart', 'compositionend', 'wheel', 'mousemove'];
     function guardInput(e: Event) {
-      if (visible && focused) return;
+      // Обе штатные точки входа xterm (textarea и корень) находятся ниже mountEl.
+      if (e.type === 'paste') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        paste((e as ClipboardEvent).clipboardData?.getData('text/plain') ?? '', false);
+        return;
+      }
+      if (visible && focused && !pendingPaste) return;
       if (e.type === 'wheel' && term?.buffer.active.type === 'normal' && term.modes.mouseTrackingMode === 'none') return;
       e.stopPropagation();
       if (e.type !== 'wheel') e.preventDefault();
@@ -224,7 +270,7 @@
       else start();
     }
     mountEl.addEventListener('keydown', endedKey, true);
-    if (initial?.user && initial.host) start();
+    if (!manual && initial?.user && initial.host) start();
     return () => {
       attempt++;
       for (const type of inputEvents) mountEl?.removeEventListener(type, guardInput, true);
@@ -238,6 +284,7 @@
 
   function stop(reason = '', result = 'Сеанс завершён') {
     attempt++;
+    pendingPaste = undefined;
     const old = stream;
     stream = undefined;
     old?.close();
@@ -420,7 +467,7 @@
     {/if}
   </main>
   {#if status === 'active' && stream && filesOpened}
-    <SftpPanel bind:this={files} {stream} visible={filesVisible} bind:transferring onHide={toggleFiles}/>
+    <SftpPanel bind:this={files} {stream} profileId={bookmarkProfile} visible={filesVisible} bind:transferring onHide={toggleFiles}/>
   {/if}
   {#if finished}
     <div class="ended" class:lost class:failed={message && !lost}>
@@ -436,19 +483,24 @@
       {status === 'idle' ? (finished ? 'Сеанс завершён' : 'Нет подключения') : status === 'connecting' ? 'Подключение…' : 'SSH подключён'}
     </span>
     {#if !editing}<span class="truncate">{address}</span><span class="protocol">xterm-256color</span><span>UTF-8</span>{/if}
-    <span>{editing ? `TermFlock ${__APP_VERSION__} · Closed Alpha` : size}</span>
+    <span>{editing ? `TermFlock ${__APP_VERSION__}${import.meta.env.MODE === 'portable' ? ' · Portable' : ''}` : size}</span>
   </footer>
 </section>
 
+{#if pendingPaste}
+  <PasteDialog {address} {label} initial={pendingPaste.text}
+    bracketed={pendingPaste.terminal.modes.bracketedPasteMode} finish={finishPaste}/>
+{/if}
+
 <style>
-  .pane .toolbar .destination { min-width: 0; padding-inline: 3px; justify-content: start; color: #d9e2e9; }
+  .pane .toolbar .destination { min-width: 0; padding-inline: 3px; justify-content: start; color: var(--fg); }
   /* Полоса окружения лежит в верхнем отступе заголовка: геометрия не зависит от наличия метки. */
   .toolbar { box-shadow: inset 0 3px 0 var(--env-color); }
   .destination :global(svg) { flex: none; color: var(--muted); }
   .destination[draggable="true"] { cursor: grab; user-select: none; }
   .grouped .toolbar { padding: 4px 8px 4px 12px; gap: 4px; background: var(--bg-panel); }
-  .grouped.focused .toolbar { background: #122526; }
-  .pane.grouped.focused .toolbar .destination { color: #99efdd; }
+  .grouped.focused .toolbar { background: var(--selected); }
+  .pane.grouped.focused .toolbar .destination { color: var(--selected-fg); }
   .grouped .toolbar > :global(svg) { margin-right: 4px; }
   .grouped .toolbar button { padding-inline: 5px; }
   .grouped .term-host { padding: 8px 10px 6px; }
@@ -465,14 +517,14 @@
   @container pane (max-width: 420px) {
     .files-toggle .action-label, footer .truncate, footer span:nth-child(2):last-child { display: none; }
   }
-  .toolbar .files-toggle[aria-expanded=true] { background: #173735; color: var(--accent); }
+  .toolbar .files-toggle[aria-expanded=true] { background: var(--selected); color: var(--accent); }
   .ended { border-top: 1px solid var(--border); padding: 12px 16px; background: var(--bg-panel);
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
-  .ended > div { margin-right: auto; color: #afc0cb; min-width: 160px; flex: 1; }
+  .ended > div { margin-right: auto; color: var(--secondary); min-width: 160px; flex: 1; }
   .ended strong { display: inline-flex; align-items: center; gap: 7px; vertical-align: middle; }
   .finished :global(.xterm-cursor) { background: transparent !important; box-shadow: none !important; color: inherit !important; }
-  .ended.lost strong { color: #ffac63; }
-  .ended.failed strong { color: #fe8f8f; }
+  .ended.lost strong { color: var(--warning); }
+  .ended.failed strong { color: var(--failure); }
   .reason { margin-top: 4px; overflow-wrap: anywhere; max-height: 65px; overflow: auto; }
   .ended button { font-size: 13px; height: 32px; }
 </style>

@@ -1,5 +1,6 @@
 import { expect, type Page, type WebSocketRoute } from '@playwright/test';
 import type { Folder, Profile } from '../src/library';
+import type { RemoteEntry } from '../src/stream';
 
 export type Stream = {
   socket: WebSocketRoute;
@@ -7,7 +8,7 @@ export type Stream = {
   closed: boolean;
   acks: number;
   cols: number;
-  files: { action: string; id: number }[];
+  files: { action: string; id: number; dir?: string; name?: string; newName?: string }[];
 };
 
 // Реальные Svelte и xterm.js, но без базы профилей и внешних подключений.
@@ -16,6 +17,8 @@ type Options = {
   withProfile?: boolean;
   pendingHost?: string;
   library?: { profiles: Profile[]; folders: Folder[] };
+  collectionRequest?: (request: Record<string, unknown>) => unknown;
+  listing?: (dir: string) => {path: string; entries: RemoteEntry[]};
 };
 
 function replace<T extends { id: number }>(items: T[], item: T) {
@@ -29,6 +32,10 @@ export async function startApp(page: Page, options: Options = {}) {
     ? [{ id: 1, name: 'Стенд', host: 'profile.test', user: 'tester', port: 22,
       auth: 'agent', folderId: 0, lastUsed: 0, favorite: false, keyPath: '', mfa: false }] : [] };
   const streams: Stream[] = [];
+  await page.exposeFunction('testCollections', (request: Record<string, unknown>) => {
+    if (!options.collectionRequest) throw new Error('Неожиданный запрос коллекции');
+    return options.collectionRequest(request);
+  });
   // Два пути сохранения в Wails: папки через RPC, профили через отдельный поток.
   await page.exposeFunction('testLibrary', (request: { action: string; folder?: Folder }) => {
     if (request.action === 'saveFolder' && request.folder) replace(folders, request.folder);
@@ -44,7 +51,8 @@ export async function startApp(page: Page, options: Options = {}) {
   await page.route('**/wails/runtime.js', route => route.fulfill({
     contentType: 'text/javascript',
     body: `
-      export const Call = { ByName: (_, request) => window.testLibrary(request) };
+      export const Call = { ByName: (name, request) => name === 'main.Library.Collections'
+        ? window.testCollections(request) : window.testLibrary(request) };
       export function Stream(name) {
         if (!['terminal', 'saveProfile'].includes(name)) throw new Error('Unexpected stream: ' + name);
         const socket = new WebSocket('ws://' + location.host + '/test-' + name);
@@ -72,9 +80,9 @@ export async function startApp(page: Page, options: Options = {}) {
       else if (message.type === 'resize') stream.cols = message.cols;
       else if (message.type === 'sftp') {
         const { id, action } = message.request;
-        stream.files.push({ id, action });
+        stream.files.push(options.listing ? message.request : { id, action });
         if (action === 'list') socket.send(Buffer.from(JSON.stringify({
-          type: 'sftp', id, listing: { path: '/home', entries: [] }
+          type: 'sftp', id, listing: options.listing?.(message.request.dir) ?? { path: '/home', entries: [] }
         })));
       }
     });

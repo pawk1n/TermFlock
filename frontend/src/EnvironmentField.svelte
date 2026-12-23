@@ -98,5 +98,5 @@
   .custom { margin-top: 14px; margin-bottom: 0; }
   .color { display: flex; align-items: center; gap: 8px; }
   .color input[type='color'] { width: 44px; padding: 3px; flex: none; cursor: pointer; }
-  .problem { margin: 8px 0 0; color: #ffbaba; font-size: 12px; }
+  .problem { margin: 8px 0 0; color: var(--error-fg); font-size: 12px; }
 </style>

@@ -108,7 +108,7 @@
   .divider {
     position: absolute;
     z-index: 3;
-    background: #37444e;
+    background: var(--edge);
     touch-action: none;
     user-select: none;
     transition: background-color .12s;

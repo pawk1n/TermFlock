@@ -1,8 +1,8 @@
-//go:build !windows
+//go:build !windows || portable
 
 package credentials
 
-// systemStore — заглушка для платформ без Windows Credential Manager.
+// systemStore — заглушка для Portable и платформ без Windows Credential Manager.
 // Все операции возвращают ErrUnavailable: небезопасных замен (файл, реестр,
 // открытый текст) пакет не предоставляет.
 type systemStore struct{}

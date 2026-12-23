@@ -69,5 +69,5 @@
   li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
   li code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   li span { font-size: 12px; color: var(--muted); }
-  li span.transfer { color: #fe8f8f; }
+  li span.transfer { color: var(--failure); }
 </style>

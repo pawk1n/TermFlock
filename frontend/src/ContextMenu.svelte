@@ -150,10 +150,10 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    background: #151d25;
-    border: 1px solid #32404a;
+    background: var(--surface);
+    border: 1px solid var(--edge);
     border-radius: 8px;
-    box-shadow: 0 3px 10px #0006, 0 12px 32px #000a;
+    box-shadow: 0 3px 10px #0002, 0 12px 32px #0003;
     user-select: none;
   }
   .menu button {
@@ -167,7 +167,7 @@
     border: none;
     border-radius: 5px;
     background: transparent;
-    color: #c9d4de;
+    color: var(--secondary);
     font: 13px 'Segoe UI', system-ui, sans-serif;
     justify-content: start;
     text-align: left;
@@ -176,12 +176,12 @@
   }
   .menu button:disabled { opacity: .45; cursor: default; }
   .menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .menu button:not(:disabled):hover { background: #20323d; color: #fff; }
+  .menu button:not(:disabled):hover { background: var(--hover); color: var(--strong); }
   .menu .label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .menu button :global(svg) { color: #8da5b9; }
+  .menu button :global(svg) { color: var(--muted); }
   .menu kbd { margin-left: auto; }
   .menu .more { display: flex; margin-left: auto; color: var(--muted); }
-  .menu hr.sep { border: none; height: 1px; margin: 4px 3px; background: #283039; }
-  .menu button.danger, .menu button.danger :global(svg) { color: #fe8f8f; }
-  .menu button.danger:not(:disabled):hover { background: #3a2126; color: #ffbaba; }
+  .menu hr.sep { border: none; height: 1px; margin: 4px 3px; background: var(--border); }
+  .menu button.danger, .menu button.danger :global(svg) { color: var(--failure); }
+  .menu button.danger:not(:disabled):hover { background: var(--error-bg); color: var(--error-fg); }
 </style>

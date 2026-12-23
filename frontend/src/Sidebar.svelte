@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, Folder as FolderIcon, FolderInput, FolderPlus, History,
-    House, Keyboard, PanelsTopLeft, Pencil, Plus, Search, Server, SquareArrowOutUpRight,
+    House, Keyboard, LayoutDashboard, Moon, PanelsTopLeft, Pencil, Plus, Search, Server, SquareArrowOutUpRight, Sun, SquareTerminal,
     SquareSplitHorizontal, SquareSplitVertical, Star, Trash2, X } from '@lucide/svelte';
   import { blank, endpoint, library, libraryError, matches, refresh, type Folder, type Profile } from './library';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
@@ -8,6 +8,7 @@
   import { folderEnvironment, profileEnvironment, type EnvironmentLabel } from './environment';
   import type { Pane } from './workspace';
   import type { Direction } from './splitLayout';
+  import { theme, toggleTheme } from './theme';
 
   export let visible: boolean;
   export let sessions: readonly Pane[];
@@ -21,6 +22,10 @@
   export let select: (id: number) => void;
   export let edit: (value: Folder | Profile, deleting?: boolean) => void;
   export let help: () => void;
+  export let openCommands: () => void;
+  export let openLayouts: () => void;
+  export let refocus: () => void;
+  $: themeLabel = $theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему';
 
   const views = [
     { name: 'Серверы', icon: Server }, { name: 'Избранное', icon: Star },
@@ -172,7 +177,12 @@
       <svelte:component this={entry.icon} size={20}/>
     </button>
   {/each}
-  <button class="help" onclick={help} title="Горячие клавиши" aria-label="Горячие клавиши"><Keyboard size={20}/></button>
+  <button onclick={openCommands} title="Менеджер команд" aria-label="Менеджер команд"><SquareTerminal size={20}/></button>
+  <button onclick={openLayouts} title="Рабочие пространства" aria-label="Рабочие пространства"><LayoutDashboard size={20}/></button>
+  <button class="theme" title={themeLabel} aria-label={themeLabel} onclick={() => { toggleTheme(); refocus(); }}>
+    {#if $theme === 'light'}<Moon size={20}/>{:else}<Sun size={20}/>{/if}
+  </button>
+  <button onclick={help} title="Горячие клавиши" aria-label="Горячие клавиши"><Keyboard size={20}/></button>
 </div>
 <aside hidden={!visible}>
   <div class="sidehead">
@@ -285,18 +295,18 @@
     color: var(--muted);
     font-size: 13px;
   }
-  .rootdrop :global(svg) { color: #8da5b9; }
+  .rootdrop :global(svg) { color: var(--muted); }
   .rootdrop.over {
-    background: #173735;
-    color: #89f2db;
+    background: var(--selected);
+    color: var(--selected-fg);
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
-  .rootdrop.over :global(svg) { color: #89f2db; }
+  .rootdrop.over :global(svg) { color: var(--selected-fg); }
   .group.over { background: #4cddc017; border-radius: 6px; }
   .group.over > .row.folder {
-    background: #173735;
+    background: var(--selected);
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
   .group.over > .row.folder .row-main,
-  .group.over > .row.folder .row-main :global(svg) { color: #89f2db; }
+  .group.over > .row.folder .row-main :global(svg) { color: var(--selected-fg); }
 </style>

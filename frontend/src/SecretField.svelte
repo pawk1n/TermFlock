@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Eye, EyeOff } from '@lucide/svelte';
   import type { Draft, Scope } from './library';
+  const portable = import.meta.env.MODE === 'portable';
   export let draft: Draft;
   export let phrase: boolean;
   export let saved: Scope = '';
@@ -25,11 +26,11 @@
   </label>
   <div class="remember">
     <label class="check"><input type="checkbox" checked={!!draft.scope}
-      onchange={e => { draft.scope = e.currentTarget.checked ? 'device' : ''; draft.forget = false; }}/>
+      onchange={e => { draft.scope = e.currentTarget.checked ? (portable ? 'session' : 'device') : ''; draft.forget = false; }}/>
       {phrase ? 'Запомнить фразу' : 'Запомнить пароль'}</label>
     {#if draft.scope}
       <select aria-label="Срок хранения" bind:value={draft.scope}>
-        <option value="device">На этом устройстве</option>
+        {#if !portable}<option value="device">На этом устройстве</option>{/if}
         <option value="session">До выхода из TermFlock</option>
       </select>
     {:else if editor && saved}
@@ -55,6 +56,6 @@
   .remember { display: flex; gap: 12px; align-items: center; margin-top: 10px; min-height: 30px; flex-wrap: wrap; }
   .remember .check { margin: 0; }
   .remember select { height: 30px; font-size: 13px; width: auto; }
-  .forget { background: none; border: 0; color: #ffad9c; font-size: 13px; height: 30px; }
+  .forget { background: none; border: 0; color: var(--failure); font-size: 13px; height: 30px; }
   small { display: block; margin-top: 6px; color: var(--muted); }
 </style>

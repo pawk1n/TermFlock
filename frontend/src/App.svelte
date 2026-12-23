@@ -17,6 +17,9 @@
   import { library, refresh, type Profile } from './library';
   import { paneLabels, type EnvironmentLabel } from './environment';
   import EnvironmentBadge from './EnvironmentBadge.svelte';
+  import CommandManager from './CommandManager.svelte';
+  import WorkspaceManager from './WorkspaceManager.svelte';
+  import { restoreLayout, type SavedLayout } from './savedLayouts';
 
   let workspace = createWorkspace();
   $: current = activeTab(workspace);
@@ -42,6 +45,9 @@
   let editor: LibraryEditor;
   let sidebar: Sidebar;
   let quick: QuickConnect;
+  let commands: CommandManager;
+  let layouts: WorkspaceManager;
+  let commandTarget: number | undefined;
   let menu: ContextMenu;
   let view: SplitView;
   const terminals = new Map<number, TerminalPane>();
@@ -81,6 +87,20 @@
     if (next === workspace) return limitDialog.showModal();
     workspace = next;
     void revealCurrent();
+  }
+
+  function openCommands() {
+    commandTarget = current.focused;
+    commands.open();
+  }
+
+  function previewCommand(text: string) {
+    return commandTarget === current.focused && terminals.get(current.focused)?.previewCommand(text) === true;
+  }
+
+  function restore(layout: SavedLayout) {
+    workspace = restoreLayout(workspace, layout, $library.profiles);
+    void revealCurrent(true);
   }
 
   function divide(direction: Direction, id = current.focused, profile?: Profile) {
@@ -337,7 +357,8 @@
 </header>
 <div class="workspace">
   <Sidebar bind:this={sidebar} bind:visible {sessions} {labels} current={current.focused} {select} connect={add}
-    {paneMenu} canSplit={!splitLimit} split={(p, direction) => divide(direction, current.focused, p)}
+    {paneMenu} {openCommands} openLayouts={() => layouts.open()} refocus={() => terminals.get(current.focused)?.focus()}
+    canSplit={!splitLimit} split={(p, direction) => divide(direction, current.focused, p)}
     edit={(value, deleting) => editor.open(value, undefined, deleting)} help={() => help.showModal()}/>
   <div class="sessions-area">
   <div class="tabbar">
@@ -381,7 +402,7 @@
   </div>
 
 <SplitView bind:this={view} tab={current} panes={workspace.panes} {activate} {resize} let:pane let:visible={shown}>
-  <TerminalPane visible={shown} focused={current.focused === pane.id} initial={pane.initial} label={labels.get(pane.id)}
+  <TerminalPane visible={shown} focused={current.focused === pane.id} initial={pane.initial} manual={pane.manual ?? false} label={labels.get(pane.id)}
     grouped={split && shown} maximized={!!current.maximized} onMaximize={() => maximize(pane.id)}
     onMenu={e => paneMenu(pane.id, e)}
     draggable={workspace.tabs.length > 1} onDrag={e => paneDragStart(e, pane.id)} onDragEnd={endTabDrag}
@@ -395,10 +416,14 @@
 </div>
 <LibraryEditor bind:this={editor} saved={id => sidebar.reveal(id)}/>
 <QuickConnect bind:this={quick} connect={add}/>
+<CommandManager bind:this={commands} preview={previewCommand}
+  canInsert={current.focused === commandTarget && byId.get(current.focused)?.status === 'active'}/>
+<WorkspaceManager bind:this={layouts} {workspace} profiles={$library.profiles} {restore}/>
 <ContextMenu bind:this={menu} bind:visible={tabMenuOpen} />
 <dialog bind:this={help} aria-label="Горячие клавиши">
   <h2>Горячие клавиши</h2>
   <p>Быстрое подключение <kbd>Ctrl K</kbd></p>
+  <p>Вставить из буфера <kbd>Shift Insert</kbd></p>
   <p>Новая вкладка <kbd>Ctrl Shift T</kbd></p>
   <p>Дублировать сеанс <kbd>Ctrl Shift D</kbd></p>
   <p>Разделить вправо / вниз <kbd>Ctrl Shift E / O</kbd></p>
@@ -444,11 +469,11 @@
   dialog select { min-width: 0; width: 100%; }
   .split-actions { display: flex; margin-left: auto; padding-left: 8px; gap: 4px; border-left: 1px solid var(--border); }
   .split-actions button { width: 30px; height: 28px; }
-  .pane-count { padding: 1px 5px; border-radius: 4px; background: #26323c; color: #c2d1db; }
-  .selected .pane-count { background: #173735; color: var(--accent); }
+  .pane-count { padding: 1px 5px; border-radius: 4px; background: var(--control); color: var(--secondary); }
+  .selected .pane-count { background: var(--selected); color: var(--accent); }
   .tab.insert-before { box-shadow: -2px 0 0 var(--accent); }
   .tab.insert-after { box-shadow: 2px 0 0 var(--accent); }
-  .tab.receiving { background: #173735; box-shadow: inset 0 0 0 1px var(--accent); }
+  .tab.receiving { background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent); }
   /* Метка во вкладке компактнее: заголовок вкладки не шире 215 px. */
   button.tab-title :global(.env-badge) { max-width: 72px; }
 </style>
